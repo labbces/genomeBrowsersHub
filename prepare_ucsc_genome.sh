@@ -1,0 +1,265 @@
+#!/usr/bin/env bash
+# Prepare sequence and optional tracks for a UCSC assembly hub.
+# Usage: bash prepare_ucsc_genome.sh [FASTA [PREFIX [GFF ...]]]
+set -euo pipefail
+export LC_ALL=C
+
+FASTA="${1:-B2.p_utg.GENOME.fasta}"
+# Keep the .masked suffix when the input ends in .masked.
+case "$FASTA" in
+    *.masked) DEFAULT_PREFIX="$FASTA" ;;
+    *)        DEFAULT_PREFIX="${FASTA%.*}" ;;
+esac
+PREFIX="${2:-$DEFAULT_PREFIX}"
+BASE="${PREFIX%.masked}"
+ENV="${ENV:-ucsc-hubcheck}"
+
+TWOBIT="${PREFIX}.2bit"
+CHROMSIZES="${PREFIX}.chrom.sizes"
+AGP="${AGP:-${BASE}.agp}"
+AGP_GENERATOR="${AGP_GENERATOR:-/DataBig/genomeBrowsers/bin/makeAgpFromFasta.py}"
+RMSK="${RMSK:-${BASE}.RepeatMasker.out}"
+CRAMRNASeq="${CRAMRNASeq:-${BASE}.RNASeq.cram}"
+OUTDIR=$(dirname -- "$PREFIX")
+CYTOBED="$OUTDIR/cytoBandIdeo.bed"
+CYTOBB="$OUTDIR/cytoBandIdeo.bigBed"
+CYTO_AS="${CYTO_AS:-$OUTDIR/cytoBand.as}"
+GC_WINDOW="${GC_WINDOW:-5}"
+
+# Edit this array, or pass explicit GFF/GFF3 filenames after PREFIX.
+ANNOTATIONS=(
+    "${PREFIX}.BRAKER1.gff"
+    "${PREFIX}.BRAKER2.gff"
+    "${PREFIX}.BRAKER4.gff"
+    # "${PREFIX}.GALBA1.gff"  # Enable once corrected/ready.
+)
+if (( $# > 2 )); then
+    ANNOTATIONS=("${@:3}")
+fi
+
+# Required input: stop before creating any outputs.
+if [[ ! -f "$FASTA" ]]; then
+    echo "ERROR: FASTA file not found: $FASTA" >&2
+    exit 1
+fi
+
+mkdir -p -- "$OUTDIR"
+tmp=$(mktemp -d "$OUTDIR/.prepare_ucsc_genome.XXXXXX")
+trap 'rm -rf -- "$tmp"' EXIT
+
+log()  { printf '%s\n' "$*"; }
+warn() { printf 'WARNING: %s\n' "$*" >&2; }
+
+# Using mamba run avoids requiring an interactive shell activation.
+run() {
+    mamba run -n "$ENV" "$@"
+}
+
+# Print a message and return true only if output does not exist.
+needs() {
+    if [[ -e "$1" ]]; then
+        log "Skipping $1: already exists"
+        return 1
+    fi
+    log "Creating $1"
+    return 0
+}
+
+# Only publish after successful generation; keep unfinished data in tmp.
+publish() {
+    if [[ ! -s "$1" ]]; then
+        echo "ERROR: missing or empty output: $1" >&2
+        exit 1
+    fi
+    mv -- "$1" "$2"
+}
+
+# 1. Genome sequence and chromosome sizes
+if needs "$TWOBIT"; then
+    run faToTwoBit "$FASTA" "$tmp/genome.2bit"
+    publish "$tmp/genome.2bit" "$TWOBIT"
+fi
+
+if needs "$CHROMSIZES"; then
+    # Write directly to a file so mamba's stdout cannot affect the data.
+    run twoBitInfo "$TWOBIT" "$tmp/sizes.raw"
+    sort -k2,2nr "$tmp/sizes.raw" > "$tmp/chrom.sizes"
+    publish "$tmp/chrom.sizes" "$CHROMSIZES"
+fi
+
+# 2. Ideogram: one uniformly stained band per sequence
+if needs "$CYTOBED"; then
+    awk 'BEGIN{OFS="\t"} {print $1,0,$2,$1,"gneg"}' "$CHROMSIZES" |
+        sort -k1,1 -k2,2n > "$tmp/cyto.bed"
+    publish "$tmp/cyto.bed" "$CYTOBED"
+fi
+
+if needs "$CYTOBB"; then
+    if [[ ! -f "$CYTO_AS" ]]; then
+        # Standard five-field cytoband schema.
+        CYTO_AS="$tmp/cytoBand.as"
+        cat > "$CYTO_AS" <<'AS'
+table cytoBand
+"Chromosome ideogram bands"
+    (
+    string chrom;       "Chromosome"
+    uint chromStart;    "Start position"
+    uint chromEnd;      "End position"
+    string name;        "Band name"
+    string gieStain;    "Giemsa stain"
+    )
+AS
+    fi
+    run bedToBigBed -tab -type=bed4+1 -as="$CYTO_AS" \
+        "$CYTOBED" "$CHROMSIZES" "$tmp/cyto.bb"
+    publish "$tmp/cyto.bb" "$CYTOBB"
+fi
+
+# 3. AGP, assembly components and gaps
+# Prefer an existing AGP (e.g. from YaHS) over reconstructing one from FASTA.
+if needs "$AGP"; then
+    if [[ -x "$AGP_GENERATOR" ]]; then
+        "$AGP_GENERATOR" "$FASTA" "$tmp/genome.agp"
+        publish "$tmp/genome.agp" "$AGP"
+    elif [[ -f "$AGP_GENERATOR" ]]; then
+        python3 "$AGP_GENERATOR" "$FASTA" "$tmp/genome.agp"
+        publish "$tmp/genome.agp" "$AGP"
+    else
+        warn "AGP generator unavailable: $AGP_GENERATOR; skipping AGP generation"
+    fi
+fi
+
+# Create separate BED6 (components) and BED4 (gaps) tracks.
+# AGP is 1-based inclusive; BED starts are 0-based.
+# AGP N and U both denote gaps; the eighth field stores linkage.
+if [[ -f "$AGP" ]]; then
+    if needs "${BASE}.assembly.bed"; then
+        awk 'BEGIN{OFS="\t"} !/^#/ && NF>=9 && $5!="N" && $5!="U" {
+            strand=($9=="+" || $9=="-") ? $9 : "."
+            print $1,$2-1,$3,$6,0,strand
+        }' "$AGP" | sort -k1,1 -k2,2n > "$tmp/assembly.bed"
+        mv -- "$tmp/assembly.bed" "${BASE}.assembly.bed"
+    fi
+    if needs "${BASE}.gap.bed"; then
+        awk 'BEGIN{OFS="\t"} !/^#/ && NF>=8 && ($5=="N" || $5=="U") {
+            print $1,$2-1,$3,$8
+        }' "$AGP" | sort -k1,1 -k2,2n > "$tmp/gap.bed"
+        mv -- "$tmp/gap.bed" "${BASE}.gap.bed"
+    fi
+else
+    warn "AGP unavailable: $AGP"
+fi
+
+# An assembly may have no gaps. Do not attempt to encode an empty BED.
+for kind in assembly gap; do
+    bed="${BASE}.${kind}.bed"
+    bb="${BASE}.${kind}.bb"
+    if needs "$bb"; then
+        if [[ -s "$bed" ]]; then
+            type=bed4
+            [[ "$kind" != assembly ]] || type=bed6
+            run bedToBigBed -verbose=0 -tab -type="$type" \
+                "$bed" "$CHROMSIZES" "$tmp/$kind.bb"
+            publish "$tmp/$kind.bb" "$bb"
+        else
+            warn "No $kind intervals available; skipping $bb"
+        fi
+    fi
+done
+
+# 4. RepeatMasker annotation
+if needs "${BASE}.RepeatMasker.bb"; then
+    if [[ -f "$RMSK" ]]; then
+        run convert2bed -i rmsk < "$RMSK" |
+            cut -f1,2,3,4 | sort -k1,1 -k2,2n > "$tmp/repeats.bed"
+        if [[ -s "$tmp/repeats.bed" ]]; then
+            run bedToBigBed -tab -type=bed4 \
+                "$tmp/repeats.bed" "$CHROMSIZES" "$tmp/repeats.bb"
+            publish "$tmp/repeats.bb" "${BASE}.RepeatMasker.bb"
+        else
+            warn "No RepeatMasker intervals found"
+        fi
+        rm -f -- "$tmp/repeats.bed"
+    else
+        warn "RepeatMasker input not found: $RMSK"
+    fi
+fi
+
+# 5. Gene annotations: GFF/GFF3 -> GTF -> genePred -> sorted BED12 -> bigBed
+# GTF is retained, as in the original commands; GP/BED are temporary.
+for gff in "${ANNOTATIONS[@]}"; do
+    stem="${gff%.*}"
+    gtf="${stem}.gtf"
+    bb="${stem}.bb"
+
+    if [[ -e "$bb" ]]; then
+        log "Skipping $bb: already exists"
+        continue
+    fi
+
+    if needs "$gtf"; then
+        if [[ ! -f "$gff" ]]; then
+            warn "Annotation not found: $gff"
+            continue
+        fi
+        run gffread -o "$tmp/annotation.gtf" -T "$gff"
+        publish "$tmp/annotation.gtf" "$gtf"
+    fi
+
+    log "Creating $bb"
+    run gtfToGenePred "$gtf" "$tmp/annotation.gp"
+    run genePredCheck "$tmp/annotation.gp"
+    run genePredToBed "$tmp/annotation.gp" "$tmp/annotation.bed"
+    sort -k1,1 -k2,2n "$tmp/annotation.bed" > "$tmp/annotation.sorted.bed"
+    run bedToBigBed -tab -type=bed12 \
+        "$tmp/annotation.sorted.bed" "$CHROMSIZES" "$tmp/annotation.bb"
+    publish "$tmp/annotation.bb" "$bb"
+    rm -f -- "$tmp/annotation.gp" "$tmp/annotation.bed" "$tmp/annotation.sorted.bed"
+done
+
+# 6. GC percentage: 5-base windows by default.
+GC_BW="${PREFIX}.gc${GC_WINDOW}Base.bw"
+if needs "$GC_BW"; then
+    run hgGcPercent -wigOut -doGaps -file=stdout -win="$GC_WINDOW" -verbose=0 \
+        "${PREFIX}.gc" "$TWOBIT" | gzip -c > "$tmp/gc.wig.gz"
+    run wigToBigWig "$tmp/gc.wig.gz" "$CHROMSIZES" "$tmp/gc.bw"
+    publish "$tmp/gc.bw" "$GC_BW"
+    rm -f -- "$tmp/gc.wig.gz"
+fi
+
+# 7. RNA-seq coverage: split spliced alignments into blocks so N CIGAR
+# operations (introns) are not counted as covered bases.
+RNA_BW="${PREFIX}.RNASeq.bw"
+if needs "$RNA_BW"; then
+    if [[ -f "$CRAMRNASeq" ]]; then
+
+        # Index reference FASTA if necessary
+        if [[ ! -f "${FASTA}.fai" ]]; then
+            run samtools faidx "$FASTA"
+        fi
+
+        run samtools view -@ 8 -u -T "$FASTA" "$CRAM" |
+            run bamToBed -i stdin -split |
+            sort -k1,1 -k2,2n |
+            run bedItemOverlapCount -chromSize="$CHROMSIZES" "$TWOBIT" stdin |
+            sort -k1,1 -k2,2n > "$tmp/rnaseq.bedGraph"
+
+        if [[ -s "$tmp/rnaseq.bedGraph" ]]; then
+            run bedGraphToBigWig \
+                "$tmp/rnaseq.bedGraph" \
+                "$CHROMSIZES" \
+                "$tmp/rnaseq.bw"
+
+            publish "$tmp/rnaseq.bw" "$RNA_BW"
+        else
+            warn "No RNA-seq coverage intervals found"
+        fi
+
+        rm -f -- "$tmp/rnaseq.bedGraph"
+
+    else
+        warn "RNA-seq CRAM not found: $CRAM"
+    fi
+fi
+
+log "Done."

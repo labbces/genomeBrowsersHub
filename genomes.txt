@@ -1,0 +1,25 @@
+genome Palbi_hap1
+trackDb Palbi_hap1/trackDb.txt
+groups Palbi_hap1/groups.txt
+description March 2024 Pircairnia albiflos haplophase 1
+twoBitPath Palbi_hap1/yahs.PITALB_v0.2.hap1_scaffolds_final_mod.fa.masked.2bit
+organism Pircairnia albiflos
+defaultPos scaffold_1:1-100000
+orderKey 4800
+scientificName Pircairnia albiflos
+htmlPath Palbi_hap1/description.html
+#transBlat yourLab.yourInstitution.edu 17777
+#blat yourLab.yourInstitution.edu 17779
+#isPcr yourLab.yourInstitution.edu 17779
+
+
+genome SP803280_GSO2026
+trackDb SP803280_GSO2026/trackDb.txt
+groups SP803280_GSO2026/groups.txt
+description August 2026 GSO SP80-3280 polyploid genome assembly
+twoBitPath SP803280_GSO2026/SP80-3280_GSO2026.softmasked.2bit
+organism Saccharum hybrid cultivar SP80-3280
+defaultPos Chr01_Hap1:1-1000000
+orderKey 4800
+scientificName Saccharum hybrid cultivar
+htmlPath SP803280_GSO2026/description.html

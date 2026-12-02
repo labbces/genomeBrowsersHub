@@ -1,0 +1,6 @@
+hub labbces_genomes
+shortLabel LabBCES CENA
+longLabel Genome assemblies generated at LabBCES/CENA
+email diego.riano@cena.usp.br
+genomesFile genomes.txt
+descriptionUrl labbcesGenomeHub.html

@@ -19,12 +19,25 @@ CHROMSIZES="${PREFIX}.chrom.sizes"
 AGP="${AGP:-${BASE}.agp}"
 AGP_GENERATOR="${AGP_GENERATOR:-/DataBig/genomeBrowsers/bin/makeAgpFromFasta.py}"
 RMSK="${RMSK:-${BASE}.RepeatMasker.out}"
-CRAMRNASeq="${CRAMRNASeq:-${BASE}.RNASeq.cram}"
+# Prefer CRAMs matching the sequence prefix; retain the legacy unmasked
+# prefix as a fallback for inputs whose name ends in .masked.
+default_cram() {
+    local type="$1"
+    if [[ "$BASE" != "$PREFIX" && ! -f "${PREFIX}.${type}.cram" && -f "${BASE}.${type}.cram" ]]; then
+        printf '%s\n' "${BASE}.${type}.cram"
+    else
+        printf '%s\n' "${PREFIX}.${type}.cram"
+    fi
+}
+CRAMRNASeq="${CRAMRNASeq:-$(default_cram RNASeq)}"
+CRAMHiFi="${CRAMHiFi:-$(default_cram HiFi)}"
 OUTDIR=$(dirname -- "$PREFIX")
 CYTOBED="$OUTDIR/cytoBandIdeo.bed"
 CYTOBB="$OUTDIR/cytoBandIdeo.bigBed"
 CYTO_AS="${CYTO_AS:-$OUTDIR/cytoBand.as}"
 GC_WINDOW="${GC_WINDOW:-5}"
+RNA_THREADS="${RNA_THREADS:-8}"
+HIFI_THREADS="${HIFI_THREADS:-$RNA_THREADS}"
 
 # Edit this array, or pass explicit GFF/GFF3 filenames after PREFIX.
 ANNOTATIONS=(
@@ -43,9 +56,22 @@ if [[ ! -f "$FASTA" ]]; then
     exit 1
 fi
 
+for value in "$GC_WINDOW" "$RNA_THREADS" "$HIFI_THREADS"; do
+    if [[ ! "$value" =~ ^[1-9][0-9]*$ ]]; then
+        echo "ERROR: GC_WINDOW, RNA_THREADS and HIFI_THREADS must be positive integers" >&2
+        exit 1
+    fi
+done
+
 mkdir -p -- "$OUTDIR"
 tmp=$(mktemp -d "$OUTDIR/.prepare_ucsc_genome.XXXXXX")
 trap 'rm -rf -- "$tmp"' EXIT
+# Keep external sort spill files on the output filesystem, not in /tmp.
+SORT_TMPDIR="${SORT_TMPDIR:-$tmp}"
+if [[ ! -d "$SORT_TMPDIR" || ! -w "$SORT_TMPDIR" ]]; then
+    echo "ERROR: temporary directory unavailable: $SORT_TMPDIR" >&2
+    exit 1
+fi
 
 log()  { printf '%s\n' "$*"; }
 warn() { printf 'WARNING: %s\n' "$*" >&2; }
@@ -90,7 +116,7 @@ fi
 # 2. Ideogram: one uniformly stained band per sequence
 if needs "$CYTOBED"; then
     awk 'BEGIN{OFS="\t"} {print $1,0,$2,$1,"gneg"}' "$CHROMSIZES" |
-        sort -k1,1 -k2,2n > "$tmp/cyto.bed"
+        sort -T "$SORT_TMPDIR" -k1,1 -k2,2n > "$tmp/cyto.bed"
     publish "$tmp/cyto.bed" "$CYTOBED"
 fi
 
@@ -133,17 +159,29 @@ fi
 # AGP is 1-based inclusive; BED starts are 0-based.
 # AGP N and U both denote gaps; the eighth field stores linkage.
 if [[ -f "$AGP" ]]; then
+    # Fail with the AGP line number before converting invalid coordinates to
+    # unsigned BED fields. The AGP may describe a subset of the assembly.
+    awk '
+        NR==FNR { size[$1]=$2; next }
+        /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
+        NF!=9 || !($1 in size) || $2 !~ /^[0-9]+$/ ||
+        $3 !~ /^[0-9]+$/ || $2<1 || $3<$2 || $3>size[$1] {
+            printf "ERROR: invalid AGP row %d: %s\n", FNR, $0 > "/dev/stderr"
+            invalid=1
+        }
+        END { exit invalid }
+    ' "$CHROMSIZES" "$AGP"
     if needs "${BASE}.assembly.bed"; then
-        awk 'BEGIN{OFS="\t"} !/^#/ && NF>=9 && $5!="N" && $5!="U" {
+        awk 'BEGIN{OFS="\t"} !/^[[:space:]]*#/ && NF>=9 && $5!="N" && $5!="U" {
             strand=($9=="+" || $9=="-") ? $9 : "."
             print $1,$2-1,$3,$6,0,strand
-        }' "$AGP" | sort -k1,1 -k2,2n > "$tmp/assembly.bed"
+        }' "$AGP" | sort -T "$SORT_TMPDIR" -k1,1 -k2,2n > "$tmp/assembly.bed"
         mv -- "$tmp/assembly.bed" "${BASE}.assembly.bed"
     fi
     if needs "${BASE}.gap.bed"; then
-        awk 'BEGIN{OFS="\t"} !/^#/ && NF>=8 && ($5=="N" || $5=="U") {
+        awk 'BEGIN{OFS="\t"} !/^[[:space:]]*#/ && NF>=8 && ($5=="N" || $5=="U") {
             print $1,$2-1,$3,$8
-        }' "$AGP" | sort -k1,1 -k2,2n > "$tmp/gap.bed"
+        }' "$AGP" | sort -T "$SORT_TMPDIR" -k1,1 -k2,2n > "$tmp/gap.bed"
         mv -- "$tmp/gap.bed" "${BASE}.gap.bed"
     fi
 else
@@ -171,7 +209,7 @@ done
 if needs "${BASE}.RepeatMasker.bb"; then
     if [[ -f "$RMSK" ]]; then
         run convert2bed -i rmsk < "$RMSK" |
-            cut -f1,2,3,4 | sort -k1,1 -k2,2n > "$tmp/repeats.bed"
+            cut -f1,2,3,4 | sort -T "$SORT_TMPDIR" -k1,1 -k2,2n > "$tmp/repeats.bed"
         if [[ -s "$tmp/repeats.bed" ]]; then
             run bedToBigBed -tab -type=bed4 \
                 "$tmp/repeats.bed" "$CHROMSIZES" "$tmp/repeats.bb"
@@ -210,7 +248,7 @@ for gff in "${ANNOTATIONS[@]}"; do
     run gtfToGenePred "$gtf" "$tmp/annotation.gp"
     run genePredCheck "$tmp/annotation.gp"
     run genePredToBed "$tmp/annotation.gp" "$tmp/annotation.bed"
-    sort -k1,1 -k2,2n "$tmp/annotation.bed" > "$tmp/annotation.sorted.bed"
+    sort -T "$SORT_TMPDIR" -k1,1 -k2,2n "$tmp/annotation.bed" > "$tmp/annotation.sorted.bed"
     run bedToBigBed -tab -type=bed12 \
         "$tmp/annotation.sorted.bed" "$CHROMSIZES" "$tmp/annotation.bb"
     publish "$tmp/annotation.bb" "$bb"
@@ -227,39 +265,48 @@ if needs "$GC_BW"; then
     rm -f -- "$tmp/gc.wig.gz"
 fi
 
-# 7. RNA-seq coverage: split spliced alignments into blocks so N CIGAR
-# operations (introns) are not counted as covered bases.
-RNA_BW="${PREFIX}.RNASeq.bw"
-if needs "$RNA_BW"; then
-    if [[ -f "$CRAMRNASeq" ]]; then
+# 7. Coverage tracks from coordinate-sorted CRAM files. Streaming BAM
+# into genomecov avoids sorting one BED record per alignment block.
+# -split ignores introns (N) and deletions (D) in the CIGAR string.
+coverage_track() {
+    local cram="$1" bw="$2" label="$3" threads="$4"
 
-        # Index reference FASTA if necessary
-        if [[ ! -f "${FASTA}.fai" ]]; then
-            run samtools faidx "$FASTA"
-        fi
-
-        run samtools view -@ 8 -u -T "$FASTA" "$CRAM" |
-            run bamToBed -i stdin -split |
-            sort -k1,1 -k2,2n |
-            run bedItemOverlapCount -chromSize="$CHROMSIZES" "$TWOBIT" stdin |
-            sort -k1,1 -k2,2n > "$tmp/rnaseq.bedGraph"
-
-        if [[ -s "$tmp/rnaseq.bedGraph" ]]; then
-            run bedGraphToBigWig \
-                "$tmp/rnaseq.bedGraph" \
-                "$CHROMSIZES" \
-                "$tmp/rnaseq.bw"
-
-            publish "$tmp/rnaseq.bw" "$RNA_BW"
-        else
-            warn "No RNA-seq coverage intervals found"
-        fi
-
-        rm -f -- "$tmp/rnaseq.bedGraph"
-
-    else
-        warn "RNA-seq CRAM not found: $CRAM"
+    if ! needs "$bw"; then
+        return 0
     fi
-fi
+    if [[ ! -f "$cram" ]]; then
+        warn "$label CRAM not found: $cram"
+        return 0
+    fi
+
+    # The FASTA must be the reference used when encoding the CRAM.
+    if [[ ! -s "${FASTA}.fai" ]]; then
+        run samtools faidx "$FASTA"
+    fi
+
+    if ! run samtools view -H -T "$FASTA" "$cram" |
+        awk -F '\t' '$1=="@HD" {
+            for (i=2; i<=NF; i++) if ($i=="SO:coordinate") sorted=1
+        } END {exit !sorted}'; then
+        echo "ERROR: $label CRAM must have a coordinate-sorted header: $cram" >&2
+        return 1
+    fi
+
+    run samtools view -@ "$threads" -u -T "$FASTA" "$cram" |
+        run bedtools genomecov -ibam stdin -bg -split |
+        sort -T "$SORT_TMPDIR" -k1,1 -k2,2n > "$tmp/coverage.bedGraph"
+
+    if [[ -s "$tmp/coverage.bedGraph" ]]; then
+        run bedGraphToBigWig "$tmp/coverage.bedGraph" "$CHROMSIZES" "$tmp/coverage.bw"
+        publish "$tmp/coverage.bw" "$bw"
+    else
+        warn "No $label coverage intervals found"
+    fi
+    rm -f -- "$tmp/coverage.bedGraph"
+}
+
+coverage_track "$CRAMRNASeq" "${PREFIX}.RNASeq.bw" "RNA-seq" "$RNA_THREADS"
+coverage_track "$CRAMHiFi" "${PREFIX}.HiFi.bw" "HiFi" "$HIFI_THREADS"
 
 log "Done."
+

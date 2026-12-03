@@ -1,7 +1,33 @@
 name: ucsc-hubcheck
 channels:
+  - conda-forge
   - bioconda
+  - nodefaults
 dependencies:
+  # Core dependencies
+  - python>=3.9
   - samtools
-  - bioconda::ucsc-hubcheck
+  - bedtools
+  - bedops
+  - gffread
 
+  # UCSC Kent utilities required by the pipeline
+  - ucsc-fatotwobit
+  - ucsc-twobitinfo
+  - ucsc-bedtobigbed
+  - ucsc-gtftogenepred
+  - ucsc-genepredcheck
+  - ucsc-genepredtobed
+  - ucsc-hggcpercent
+  - ucsc-wigtobigwig
+  - ucsc-bedgraphtobigwig
+
+  # Additional UCSC inspection and validation utilities
+  - ucsc-hubcheck
+  - ucsc-bigbedinfo
+  - ucsc-bigwiginfo
+  - ucsc-bigbedtobed
+  - ucsc-bigwigtobedgraph
+  - ucsc-twobittofa
+
+  - ucsc-hubcheck

@@ -1,0 +1,7 @@
+name: ucsc-hubcheck
+channels:
+  - bioconda
+dependencies:
+  - samtools
+  - bioconda::ucsc-hubcheck
+

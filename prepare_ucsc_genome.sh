@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Prepare sequence and optional tracks for a UCSC assembly hub.
 # Usage: bash prepare_ucsc_genome.sh [FASTA [PREFIX [GFF ...]]]
+# TRACKDB_TEMPLATE: template trackDb.txt (default: same directory as script)
+# TRACKDB_OUT: generated trackDb (default: OUTDIR/trackDb.generated.txt)
+# CRAM_REF_URL: HTTP(S) MD5 reference URL ending in /%s for CRAM tracks.
 set -euo pipefail
 export LC_ALL=C
 
@@ -32,6 +35,10 @@ default_cram() {
 CRAMRNASeq="${CRAMRNASeq:-$(default_cram RNASeq)}"
 CRAMHiFi="${CRAMHiFi:-$(default_cram HiFi)}"
 OUTDIR=$(dirname -- "$PREFIX")
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+TRACKDB_TEMPLATE="${TRACKDB_TEMPLATE:-$SCRIPT_DIR/trackDb.txt}"
+TRACKDB_OUT="${TRACKDB_OUT:-$OUTDIR/trackDb.generated.txt}"
+CRAM_REF_URL="${CRAM_REF_URL:-}"
 CYTOBED="$OUTDIR/cytoBandIdeo.bed"
 CYTOBB="$OUTDIR/cytoBandIdeo.bigBed"
 CYTO_AS="${CYTO_AS:-$OUTDIR/cytoBand.as}"
@@ -50,7 +57,11 @@ if (( $# > 2 )); then
     ANNOTATIONS=("${@:3}")
 fi
 
-# Required input: stop before creating any outputs.
+# Required helper and input: stop before creating any outputs.
+if [[ ! -f "$SCRIPT_DIR/generate_trackdb.py" ]]; then
+    echo "ERROR: missing helper: $SCRIPT_DIR/generate_trackdb.py" >&2
+    exit 1
+fi
 if [[ ! -f "$FASTA" ]]; then
     echo "ERROR: FASTA file not found: $FASTA" >&2
     exit 1
@@ -62,6 +73,17 @@ for value in "$GC_WINDOW" "$RNA_THREADS" "$HIFI_THREADS"; do
         exit 1
     fi
 done
+
+# Refuse to overwrite the source template; warn if the default is absent.
+if [[ -e "$TRACKDB_TEMPLATE" && "$TRACKDB_TEMPLATE" -ef "$TRACKDB_OUT" ]] ||
+   [[ "$(realpath -m -- "$TRACKDB_TEMPLATE")" == "$(realpath -m -- "$TRACKDB_OUT")" ]]; then
+    echo "ERROR: TRACKDB_TEMPLATE and TRACKDB_OUT must be different files" >&2
+    exit 1
+fi
+if [[ -n "$CRAM_REF_URL" && ! "$CRAM_REF_URL" =~ ^https?://.*%s ]]; then
+    echo "ERROR: CRAM_REF_URL must be an HTTP(S) URL containing %s" >&2
+    exit 1
+fi
 
 mkdir -p -- "$OUTDIR"
 tmp=$(mktemp -d "$OUTDIR/.prepare_ucsc_genome.XXXXXX")
@@ -308,5 +330,28 @@ coverage_track() {
 coverage_track "$CRAMRNASeq" "${PREFIX}.RNASeq.bw" "RNA-seq" "$RNA_THREADS"
 coverage_track "$CRAMHiFi" "${PREFIX}.HiFi.bw" "HiFi" "$HIFI_THREADS"
 
-log "Done."
+# 8. Register the actual HiFi read alignments (not just coverage).
+# CRAM needs a CRAI index plus access to the original reference via RefGet.
+HIFI_INDEX=""
+if [[ -s "$CRAMHiFi" ]]; then
+    HIFI_INDEX="${CRAMHiFi}.crai"
+    if [[ ! -s "$HIFI_INDEX" ]]; then
+        legacy_index="${CRAMHiFi%.cram}.crai"
+        if [[ -s "$legacy_index" ]]; then
+            HIFI_INDEX="$legacy_index"
+        else
+            log "Indexing HiFi CRAM: $CRAMHiFi"
+            run samtools index -@ "$HIFI_THREADS" -o "$tmp/hifi.crai" "$CRAMHiFi"
+            publish "$tmp/hifi.crai" "$HIFI_INDEX"
+        fi
+    fi
+fi
 
+# 9. Generate a new trackDb from the template and actual nonempty outputs.
+python3 "$SCRIPT_DIR/generate_trackdb.py" "$PREFIX" \
+    --template "$TRACKDB_TEMPLATE" --output "$TRACKDB_OUT" \
+    --base "$BASE" --cyto "$CYTOBB" --gc-window "$GC_WINDOW" --gc-bw "$GC_BW" \
+    --hifi-cram "$CRAMHiFi" --hifi-index "$HIFI_INDEX" --ref-url "$CRAM_REF_URL" \
+    --annotations "${ANNOTATIONS[@]}"
+
+log "Done."

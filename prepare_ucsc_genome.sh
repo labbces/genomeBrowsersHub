@@ -48,9 +48,11 @@ HIFI_THREADS="${HIFI_THREADS:-$RNA_THREADS}"
 
 # Edit this array, or pass explicit GFF/GFF3 filenames after PREFIX.
 ANNOTATIONS=(
-    "${PREFIX}.BRAKER1.gff"
-    "${PREFIX}.BRAKER2.gff"
-    "${PREFIX}.BRAKER4.gff"
+    "${PREFIX}.BRAKER3.gff3"
+    "${PREFIX}.GALBA.gff3"
+    "${PREFIX}.GeMoMa.gff3"
+    "${PREFIX}.Helixer.gff3"
+    "${PREFIX}.TiberiusEvidenceSoftmasked.gff3"
     # "${PREFIX}.GALBA1.gff"  # Enable once corrected/ready.
 )
 if (( $# > 2 )); then

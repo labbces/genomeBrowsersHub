@@ -1,67 +1,144 @@
 track assembly
-longLabel Assembly
 shortLabel Assembly
-priority 10
+longLabel Assembly components
+type bigBed 6
+bigDataUrl SP80-3280_GSO2026.softmasked.assembly.bb
 visibility pack
+group map
+priority 10
 colorByStrand 150,100,30 230,170,40
 color 150,100,30
 altColor 230,170,40
-bigDataUrl yahs.PITALB_v0.2.hap1_scaffolds_final_mod.fa.assembly.bb
-type bigBed 6
-html assembly
-group map
+html assembly.html
 
 track cytoBandIdeo
-longLabel Chromosome ideogram with cytogenetic bands
 shortLabel cytoBandIdeo
+longLabel Chromosome ideogram with cytogenetic bands
+type bigBed 4 +
 bigDataUrl cytoBandIdeo.bigBed
-type bigBed
 group map
+html cytoBandIdeo.html
 
 track gc5Base
 shortLabel GC Percent
 longLabel GC Percent in 5-Base Windows
+type bigWig 0 100
+bigDataUrl SP80-3280_GSO2026.softmasked.gc5Base.bw
+group map
 autoScale Off
+viewLimits 30:70
 maxHeightPixels 128:36:16
+windowingFunction Mean
 graphTypeDefault Bar
 gridDefault OFF
-windowingFunction Mean
 color 0,0,0
 altColor 128,128,128
-viewLimits 30:70
-type bigWig 0 100
-bigDataUrl yahs.PITALB_v0.2.hap1_scaffolds_final_mod.fa.masked.gc5Base.bw
-html gc5Base
+html gc5Base.html
+
+track gap
+shortLabel Assembly gaps
+longLabel Assembly gaps
+type bigBed 4
+bigDataUrl SP80-3280_GSO2026.softmasked.gap.bb
+visibility dense
 group map
+priority 11
+color 80,80,80
+html gap.html
 
-track repeatMasker
-type bigBed 3
-bigDataUrl yahs.PITALB_v0.2.hap1_scaffolds_final_mod.fa.RepeatMasker.bb
-shortLabel PALBI RM hap1
-longLabel Palbiflos RepeatMasker haplophase 1
+track BRAKER3
+shortLabel BRAKER3
+longLabel Gene annotation: BRAKER3
+type bigBed 12
+bigDataUrl genomeHubAnnot/gff3/SP80-3280_GSO2026.softmasked.BRAKER3.bb
 group annotation
-html repeatMasker
+visibility pack
+searchIndex name
+html BRAKER3.html
 
-track BRAKER2
-type bigBed
-bigDataUrl yahs.PITALB_v0.2.hap1_scaffolds_final_mod.fa.masked.BRAKER2.bb
-shortLabel PALBI BRAKER2 hap1
-longLabel Palbiflos BRAKER with onlyRNASeq data as evidence haplophase 1
+track GALBA
+shortLabel GALBA
+longLabel Gene annotation: GALBA
+type bigBed 12
+bigDataUrl genomeHubAnnot/gff3/SP80-3280_GSO2026.softmasked.GALBA.bb
 group annotation
-html BRAKER2
+visibility pack
+searchIndex name
+html GALBA.html
 
-track BRAKER1
-type bigBed
-bigDataUrl yahs.PITALB_v0.2.hap1_scaffolds_final_mod.fa.masked.BRAKER1.bb
-shortLabel PALBI BRAKER1 hap1
-longLabel Palbiflos BRAKER with only protein data as evidence haplophase 1
+track GeMoMa
+shortLabel GeMoMa
+longLabel Gene annotation: GeMoMa
+type bigBed 12
+bigDataUrl genomeHubAnnot/gff3/SP80-3280_GSO2026.softmasked.GeMoMa.bb
 group annotation
-html BRAKER1
+visibility pack
+searchIndex name
+html GeMoMa.html
 
-track BRAKER4
-type bigBed
-bigDataUrl yahs.PITALB_v0.2.hap1_scaffolds_final_mod.fa.masked.BRAKER4.bb
-shortLabel PALBI BRAKER4 hap1
-longLabel Palbiflos BRAKER with both RNASeq and protein data as evidence haplophase 1
+track Helixer
+shortLabel Helixer
+longLabel Gene annotation: Helixer
+type bigBed 12
+bigDataUrl genomeHubAnnot/gff3/SP80-3280_GSO2026.softmasked.Helixer.bb
 group annotation
-html BRAKER4
+visibility pack
+searchIndex name
+html Helixer.html
+
+track TiberiusEvidenceSoftmasked
+shortLabel TiberiusEvidenceS
+longLabel Gene annotation: TiberiusEvidenceSoftmasked
+type bigBed 12
+bigDataUrl genomeHubAnnot/gff3/SP80-3280_GSO2026.softmasked.TiberiusEvidenceSoftmasked.bb
+group annotation
+visibility pack
+searchIndex name
+html TiberiusEvidenceSoftmasked.html
+
+track rnaSeqCoverage
+shortLabel RNA-seq coverage
+longLabel RNA-seq coverage (read depth)
+type bigWig
+bigDataUrl SP80-3280_GSO2026.softmasked.RNASeq.bw
+group annotation
+visibility full
+autoScale on
+alwaysZero on
+windowingFunction mean
+color 89,92,171
+maxHeightPixels 100:50:20
+html rnaSeqCoverage.html
+
+track hifiCoverage
+shortLabel HiFi coverage
+longLabel HiFi coverage (read depth)
+type bigWig
+bigDataUrl SP80-3280_GSO2026.softmasked.HiFi.bw
+group map
+visibility full
+autoScale on
+alwaysZero on
+windowingFunction mean
+color 38,120,143
+maxHeightPixels 100:50:20
+html hifiCoverage.html
+
+track hifiReads
+shortLabel HiFi reads
+longLabel PacBio HiFi read alignments
+type bam
+bigDataUrl SP80-3280_GSO2026.softmasked.HiFi.cram
+group map
+visibility pack
+bamColorMode strand
+showNames off
+maxWindowToDraw 100000
+indelDoubleInsert on
+indelQueryInsert on
+baseColorDefault itemBases
+baseColorUseSequence lfExtra
+bigDataIndex SP80-3280_GSO2026.softmasked.HiFi.cram.crai
+refUrl https://labbces.cena.usp.br/genomeBrowsers/SP803280_GSO2026/cramRef/%s
+html hifiReads.html
+

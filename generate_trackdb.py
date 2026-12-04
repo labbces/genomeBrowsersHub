@@ -25,6 +25,8 @@ def parse_args():
     parser.add_argument("--ref-url", default=os.environ.get("CRAM_REF_URL", ""),
                         help="HTTP(S) MD5 reference URL containing %%s")
     parser.add_argument("--annotations", nargs="*", help="GFF/GFF3 input paths; matching .bb files are used")
+    parser.add_argument("--annotation-name-indexed", action="store_true",
+                        help="Enable name searches on gene annotation bigBeds built with a name index")
     args = parser.parse_args()
     if args.gc_window <= 0:
         parser.error("--gc-window must be positive")
@@ -146,7 +148,8 @@ def main():
         }
         add(track, stem + ".bb", "bigBed 12", name[:17],
             descriptions.get(name, f"Gene annotation: {name}"),
-            {"group": "annotation", "visibility": "pack"})
+            {"group": "annotation", "visibility": "pack"},
+            extra={"searchIndex": "name"} if args.annotation_name_indexed else None)
 
     for track, suffix, label, color, group in (
         ("rnaSeqCoverage", ".RNASeq.bw", "RNA-seq coverage", "89,92,171", "annotation"),

@@ -275,7 +275,8 @@ if needs "${BASE}.RepeatMasker.bb"; then
 fi
 
 # 5. Gene annotations: GFF/GFF3 -> GTF -> genePred -> sorted BED12 -> bigBed
-# GTF is retained, as in the original commands; GP/BED are temporary.
+# Reuse existing GTF files; remove old unindexed annotation .bb files before
+# running this version. Newly created annotation bigBeds include a name index.
 for gff in "${ANNOTATIONS[@]}"; do
     stem="${gff%.*}"
     gtf="${stem}.gtf"
@@ -300,7 +301,7 @@ for gff in "${ANNOTATIONS[@]}"; do
     run genePredCheck "$tmp/annotation.gp"
     run genePredToBed "$tmp/annotation.gp" "$tmp/annotation.bed"
     sort -T "$SORT_TMPDIR" -k1,1 -k2,2n "$tmp/annotation.bed" > "$tmp/annotation.sorted.bed"
-    run bedToBigBed -tab -type=bed12 \
+    run bedToBigBed -tab -type=bed12 -extraIndex=name \
         "$tmp/annotation.sorted.bed" "$CHROMSIZES" "$tmp/annotation.bb"
     publish "$tmp/annotation.bb" "$bb"
     rm -f -- "$tmp/annotation.gp" "$tmp/annotation.bed" "$tmp/annotation.sorted.bed"
@@ -381,7 +382,7 @@ python3 "$SCRIPT_DIR/generate_trackdb.py" "$PREFIX" \
     --template "$TRACKDB_TEMPLATE" --output "$TRACKDB_OUT" \
     --base "$BASE" --cyto "$CYTOBB" --gc-window "$GC_WINDOW" --gc-bw "$GC_BW" \
     --hifi-cram "$CRAMHiFi" --hifi-index "$HIFI_INDEX" --ref-url "$CRAM_REF_URL" \
-    --annotations "${ANNOTATIONS[@]}"
+    --annotation-name-indexed --annotations "${ANNOTATIONS[@]}"
 
 log "Done."
 

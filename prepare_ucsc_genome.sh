@@ -3,6 +3,8 @@
 # Usage: bash prepare_ucsc_genome.sh [FASTA [PREFIX [GFF ...]]]
 # TRACKDB_TEMPLATE: template trackDb.txt (default: same directory as script)
 # TRACKDB_OUT: generated trackDb (default: OUTDIR/trackDb.generated.txt)
+# groups.txt and track description HTML pages are generated beside TRACKDB_OUT.
+# ANNOTATION_DIR: optional directory containing PREFIX.TOOL.gff or .gff3 files.
 # CRAM_REF_URL: HTTP(S) MD5 reference URL ending in /%s for CRAM tracks.
 set -euo pipefail
 export LC_ALL=C
@@ -46,17 +48,42 @@ GC_WINDOW="${GC_WINDOW:-5}"
 RNA_THREADS="${RNA_THREADS:-8}"
 HIFI_THREADS="${HIFI_THREADS:-$RNA_THREADS}"
 
-# Edit this array, or pass explicit GFF/GFF3 filenames after PREFIX.
-ANNOTATIONS=(
-    "${PREFIX}.BRAKER3.gff3"
-    "${PREFIX}.GALBA.gff3"
-    "${PREFIX}.GeMoMa.gff3"
-    "${PREFIX}.Helixer.gff3"
-    "${PREFIX}.TiberiusEvidenceSoftmasked.gff3"
-    # "${PREFIX}.GALBA1.gff"  # Enable once corrected/ready.
-)
+# Explicit GFF arguments take priority. Otherwise discover matching files in
+# the normalized annotation folder, the original folder, or beside PREFIX.
+# Prefer GFF3 over GFF when both share the same stem.
+ANNOTATIONS=()
 if (( $# > 2 )); then
     ANNOTATIONS=("${@:3}")
+else
+    shopt -s nullglob
+    if [[ -n "${ANNOTATION_DIR:-}" ]]; then
+        ann_dir="$ANNOTATION_DIR"
+        [[ ! -d "$ann_dir/gff3" ]] || ann_dir="$ann_dir/gff3"
+        [[ -d "$ann_dir" ]] || { echo "ERROR: annotation directory not found: $ann_dir" >&2; exit 1; }
+        annotation_dirs=("$ann_dir")
+    else
+        annotation_dirs=("$OUTDIR/genomeHubAnnot_normalized/gff3"
+                         "$OUTDIR/genomeHubAnnot/gff3"
+                         "$OUTDIR")
+    fi
+    genome_name=$(basename -- "$PREFIX")
+    for ann_dir in "${annotation_dirs[@]}"; do
+        [[ -d "$ann_dir" ]] || continue
+        candidates=("$ann_dir/$genome_name".*.gff3 "$ann_dir/$genome_name".*.gff)
+        for candidate in "${candidates[@]}"; do
+            [[ -f "$candidate" ]] || continue
+            if [[ "$candidate" == *.gff && -f "${candidate%.gff}.gff3" ]]; then
+                continue
+            fi
+            ANNOTATIONS+=("$candidate")
+        done
+        (( ${#ANNOTATIONS[@]} == 0 )) || break
+    done
+    shopt -u nullglob
+    # Retain support for existing legacy .bb files without GFF inputs.
+    if (( ${#ANNOTATIONS[@]} == 0 )) && [[ -z "${ANNOTATION_DIR:-}" ]]; then
+        ANNOTATIONS=("${PREFIX}.BRAKER1.gff" "${PREFIX}.BRAKER2.gff" "${PREFIX}.BRAKER4.gff")
+    fi
 fi
 
 # Required helper and input: stop before creating any outputs.
@@ -349,7 +376,7 @@ if [[ -s "$CRAMHiFi" ]]; then
     fi
 fi
 
-# 9. Generate a new trackDb from the template and actual nonempty outputs.
+# 9. Generate trackDb, groups.txt and track descriptions from actual nonempty outputs.
 python3 "$SCRIPT_DIR/generate_trackdb.py" "$PREFIX" \
     --template "$TRACKDB_TEMPLATE" --output "$TRACKDB_OUT" \
     --base "$BASE" --cyto "$CYTOBB" --gc-window "$GC_WINDOW" --gc-bw "$GC_BW" \
@@ -357,3 +384,4 @@ python3 "$SCRIPT_DIR/generate_trackdb.py" "$PREFIX" \
     --annotations "${ANNOTATIONS[@]}"
 
 log "Done."
+

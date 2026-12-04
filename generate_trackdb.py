@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Generate a UCSC assembly-hub trackDb from an existing template and files."""
 import argparse
+from html import escape
 import os
 from pathlib import Path
 import re
@@ -98,12 +99,14 @@ def main():
         settings.update({k: v for k, v in inherited.items() if k in display_keys})
         if extra:
             settings.update(extra)
-        # The reference template may have HTML descriptions for a different
-        # organism. Keep a description only if explicitly present beside output.
-        html = inherited.get("html")
+        # Use an existing local description named in the template, if present;
+        # otherwise use (and, if needed, generate) a track-specific HTML page.
+        html = inherited.get("html", "")
         if html and not html.startswith(("http:", "https:")):
-            if (output.parent / (html + ".html")).is_file():
-                settings["html"] = html
+            html_path = Path(html if html.endswith(".html") else html + ".html")
+            if not html_path.is_absolute() and nonempty(output.parent / html_path):
+                settings["html"] = html_path.as_posix()
+        settings.setdefault("html", f"{track}.html")
         stanzas[track] = settings
 
     add("assembly", base + ".assembly.bb", "bigBed 6", "Assembly",
@@ -178,19 +181,82 @@ def main():
     ordered = [stanzas.pop(track) for track in templates if track in stanzas]
     ordered.extend(stanzas.values())
     output.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(mode="w", dir=output.parent,
-                                     prefix=".trackDb.", delete=False) as handle:
+    # Write supporting metadata before publishing the trackDb that references it.
+    ensure_groups(output.parent / "groups.txt", ordered)
+    ensure_descriptions(output.parent, ordered, gc_window)
+    atomic_write(output, "".join(
+        "\n".join(f"{k} {v}" for k, v in stanza.items()) + "\n\n"
+        for stanza in ordered
+    ))
+    print(f"Generated {output} with {len(ordered)} tracks.")
+
+
+def atomic_write(path, content):
+    """Publish text atomically with permissions suitable for a web server."""
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8",
+                                     dir=path.parent, prefix=".hubmeta.",
+                                     delete=False) as handle:
         tmp_name = handle.name
         try:
-            for stanza in ordered:
-                handle.write("\n".join(f"{k} {v}" for k, v in stanza.items()) + "\n\n")
+            handle.write(content)
             handle.flush()
             os.chmod(tmp_name, 0o644)
-            os.replace(tmp_name, output)
+            os.replace(tmp_name, path)
         finally:
             if os.path.exists(tmp_name):
                 os.unlink(tmp_name)
-    print(f"Generated {output} with {len(ordered)} tracks.")
+
+
+def ensure_groups(path, tracks):
+    """Create groups.txt, or append only groups not already defined."""
+    previous = path.read_text(encoding="utf-8") if path.is_file() else ""
+    existing = set(re.findall(r"(?m)^\s*name[ \t]+(\S+)", previous))
+    priorities = re.findall(r"(?m)^\s*priority[ \t]+([0-9]+(?:\.[0-9]+)?)", previous)
+    priority = max((float(value) for value in priorities), default=0)
+    groups = list(dict.fromkeys(track["group"] for track in tracks if "group" in track))
+    labels = {"map": "Mapping and Sequencing", "annotation": "Gene and Repeat Annotations"}
+    new = []
+    for group in groups:
+        if group in existing:
+            continue
+        priority += 1
+        label = labels.get(group, group.replace("_", " "))
+        new.append(f"name {group}\nlabel {label}\npriority {priority:g}\ndefaultIsClosed 0")
+    if new:
+        content = (previous.rstrip() + "\n\n" if previous.strip() else "") + "\n\n".join(new) + "\n"
+        atomic_write(path, content)
+        print(f"Updated {path}: added {len(new)} group(s).")
+
+
+def ensure_descriptions(directory, tracks, gc_window):
+    """Generate meaningful descriptions; retain any existing nonempty page."""
+    methods = {
+        "assembly": "Assembly component coordinates and orientations, extracted from the AGP file and converted to BED6.",
+        "gap": "Assembly gaps (AGP component types N and U), converted to BED4.",
+        "cytoBandIdeo": "One uniformly stained ideogram band per reference sequence, derived from chromosome sizes. This is not experimentally determined cytogenetic banding.",
+        f"gc{gc_window}Base": f"GC percentage calculated by hgGcPercent in {gc_window}-base windows and converted to bigWig.",
+        "repeatMasker": "RepeatMasker intervals converted to BED4 and bigBed. The track provides repeat locations and names.",
+        "rnaSeqCoverage": "RNA-seq alignment depth calculated from CRAM with bedtools genomecov -split. Skipped reference regions and deletions are not counted.",
+        "hifiCoverage": "PacBio HiFi alignment depth calculated from CRAM with bedtools genomecov -split. Skipped reference regions and deletions are not counted.",
+        "hifiReads": "Individual PacBio HiFi read alignments and nucleotide sequences from the indexed CRAM file. Zoom in to inspect bases and alignment differences.",
+    }
+    for track in tracks:
+        path = directory / track["html"]
+        if nonempty(path):
+            continue
+        if path.exists() and not path.is_file():
+            raise SystemExit(f"ERROR: description path is not a file: {path}")
+        title = track["longLabel"]
+        method = methods.get(track["track"],
+                             "Gene models converted from GFF/GFF3 to GTF, genePred, BED12 and bigBed.")
+        document = (
+            f"<h2>{escape(title)}</h2>\n"
+            f"<h3>Description and methods</h3>\n<p>{escape(method)}</p>\n"
+            f"<h3>Data file</h3>\n<p><code>{escape(track['bigDataUrl'])}</code></p>\n"
+        )
+        atomic_write(path, document)
+        print(f"Created {path}.")
+
 
 def warn(message):
     print(f"WARNING: {message}", file=sys.stderr)
@@ -225,3 +291,4 @@ def nonempty(path):
 
 if __name__ == "__main__":
     main()
+
